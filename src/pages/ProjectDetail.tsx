@@ -60,7 +60,7 @@ export default function ProjectDetail() {
           loading="eager"
           width="1920"
           height="1080"
-          className="w-full h-full object-cover" 
+          className="w-full h-full object-contain"
           referrerPolicy="no-referrer" 
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent flex flex-end p-6 md:p-12">

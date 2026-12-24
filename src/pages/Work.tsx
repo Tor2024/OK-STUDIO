@@ -88,14 +88,12 @@ export default function Work() {
               <div className="col-span-12 md:col-span-5 relative overflow-hidden bg-neutral-100 h-[280px] md:h-[420px]">
                 {project.image ? (
                   <motion.img
-                    whileHover={{ scale: 1.05 }}
-                    transition={{ duration: 1.2, ease: [0.33, 1, 0.68, 1] }}
                     src={project.image}
                     alt={`${project.title} - ${project.category} Referenzprojekt`}
                     loading="lazy"
                     width="800"
                     height="600"
-                    className="w-full h-full object-cover grayscale brightness-90 group-hover:grayscale-0 group-hover:brightness-100 transition-all duration-[1000ms] ease-in-out"
+                    className="w-full h-full object-contain grayscale brightness-90 group-hover:grayscale-0 group-hover:brightness-100 transition-all duration-[1000ms] ease-in-out"
                     referrerPolicy="no-referrer"
                   />
                 ) : (
