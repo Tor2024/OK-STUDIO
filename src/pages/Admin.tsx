@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import { usePageTitle } from '../hooks/usePageTitle';
 import {
-  getGithubConfig, saveGithubConfig, clearGithubConfig,
-  readDataFile, writeDataFile, verifyToken,
+  login, logout, readDataFile, writeDataFile,
   readItem, writeItem, deleteFile,
+  uploadProjectImage,
   type GithubConfig
 } from '../lib/github';
 import {
@@ -38,33 +38,8 @@ function slugify(s: string) {
     .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-// ─── Password Auth ────────────────────────────────────────────────────────────
-// Пароль можно задать через Environment Variable: VITE_ADMIN_PASSWORD_HASH
-// Или использовать дефолтный: "password"
-const DEFAULT_PASSWORD_HASH = '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8'; // "password"
-const ADMIN_PASSWORD_HASH = (import.meta as any).env.VITE_ADMIN_PASSWORD_HASH || DEFAULT_PASSWORD_HASH;
-
-function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(password);
-  return crypto.subtle.digest('SHA-256', data).then(buffer => {
-    return Array.from(new Uint8Array(buffer))
-      .map(b => b.toString(16).padStart(2, '0'))
-      .join('');
-  });
-}
-
-function getPasswordAuth(): boolean {
-  return sessionStorage.getItem('admin_auth') === 'true';
-}
-
-function setPasswordAuth(value: boolean) {
-  if (value) sessionStorage.setItem('admin_auth', 'true');
-  else sessionStorage.removeItem('admin_auth');
-}
-
 // ─── Password screen ──────────────────────────────────────────────────────────
-function PasswordScreen({ onAuth }: { onAuth: () => void }) {
+function PasswordScreen({ onAuth }: { onAuth: (cfg: GithubConfig) => void }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -83,18 +58,12 @@ function PasswordScreen({ onAuth }: { onAuth: () => void }) {
     }
 
     try {
-      const hash = await hashPassword(password);
-      
-      if (hash === ADMIN_PASSWORD_HASH) {
-        setPasswordAuth(true);
-        onAuth();
-      } else {
-        setAttempts(prev => prev + 1);
-        setError(`Falsches Passwort. Versuch ${attempts + 1}/5`);
-        setPassword('');
-      }
+      const config = await login(password);
+      onAuth(config);
     } catch (err) {
-      setError('Fehler bei der Authentifizierung.');
+      setAttempts(prev => prev + 1);
+      setError(err instanceof Error ? err.message : `Falsches Passwort. Versuch ${attempts + 1}/5`);
+      setPassword('');
     }
     
     setLoading(false);
@@ -214,94 +183,13 @@ function PasswordScreen({ onAuth }: { onAuth: () => void }) {
   );
 }
 
-// ─── Login screen ─────────────────────────────────────────────────────────────
-function LoginScreen({ onLogin, onDemoMode }: { onLogin: (cfg: GithubConfig) => void; onDemoMode: () => void }) {
-  const [form, setForm] = useState({ token: '', owner: '', repo: '', branch: 'main' });
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true); setError('');
-    const ok = await verifyToken(form);
-    if (ok) { saveGithubConfig(form); onLogin(form); }
-    else setError('Token ungültig oder Repository nicht gefunden.');
-    setLoading(false);
-  };
-
-  return (
-    <div className="min-h-[80vh] flex flex-col items-center justify-center p-12 bg-[#F1F3EA]">
-      <div className="max-w-md w-full border border-[#C5C5C5] p-12 bg-white">
-        <span className="telemetry-label mb-6 block font-bold">ADMIN_ACCESS</span>
-        <h1 className="font-display font-black text-2xl uppercase mb-8">GitHub Verbindung</h1>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="telemetry-label text-[9px] block mb-1">GITHUB TOKEN (repo scope)</label>
-            <input className="admin-input" type="password" placeholder="ghp_xxxxxxxxxxxx" value={form.token} onChange={e => setForm({...form, token: e.target.value})} required />
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="telemetry-label text-[9px] block mb-1">OWNER</label>
-              <input className="admin-input" placeholder="username" value={form.owner} onChange={e => setForm({...form, owner: e.target.value})} required />
-            </div>
-            <div>
-              <label className="telemetry-label text-[9px] block mb-1">REPO</label>
-              <input className="admin-input" placeholder="studio-ok" value={form.repo} onChange={e => setForm({...form, repo: e.target.value})} required />
-            </div>
-          </div>
-          <div>
-            <label className="telemetry-label text-[9px] block mb-1">BRANCH</label>
-            <input className="admin-input" placeholder="main" value={form.branch} onChange={e => setForm({...form, branch: e.target.value})} required />
-          </div>
-          {error && <p className="font-mono text-[10px] text-red-500">{error}</p>}
-          <button type="submit" disabled={loading} className="w-full bg-[#616752] text-white py-4 font-mono text-[11px] tracking-widest hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-2">
-            {loading ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
-            {loading ? 'VERBINDE...' : 'VERBINDEN'}
-          </button>
-        </form>
-        
-        {/* Demo Mode Button */}
-        <div className="mt-6 pt-6 border-t border-[#C5C5C5]">
-          <button 
-            onClick={onDemoMode}
-            className="w-full bg-[#F1F3EA] border-2 border-[#616752] text-[#616752] py-4 font-mono text-[11px] tracking-widest hover:bg-[#616752] hover:text-white transition-colors flex items-center justify-center gap-2"
-          >
-            <Zap size={14} />
-            DEMO MODUS (Nur Ansicht)
-          </button>
-          <p className="font-mono text-[9px] opacity-40 mt-3 text-center">
-            Lokale Daten anzeigen ohne GitHub Verbindung
-          </p>
-        </div>
-        
-        <p className="font-mono text-[9px] opacity-40 mt-6 leading-relaxed">
-          Token benötigt <strong>repo</strong> Scope. Erstellen unter GitHub → Settings → Developer settings → Personal access tokens.
-        </p>
-      </div>
-    </div>
-  );
-}
-
 // ─── Main Admin component ─────────────────────────────────────────────────────
 export default function Admin() {
   usePageTitle('Admin');
   
-  // Auto-load GitHub config from environment variables
-  const getAutoConfig = (): GithubConfig | null => {
-    const token = (import.meta as any).env.VITE_GITHUB_TOKEN;
-    const owner = (import.meta as any).env.VITE_GITHUB_OWNER;
-    const repo = (import.meta as any).env.VITE_GITHUB_REPO;
-    const branch = (import.meta as any).env.VITE_GITHUB_BRANCH || 'main';
-    
-    if (token && owner && repo) {
-      return { token, owner, repo, branch };
-    }
-    return getGithubConfig();
-  };
-  
   // ALL HOOKS MUST BE AT THE TOP - BEFORE ANY CONDITIONAL RETURNS
-  const [isAuthenticated, setIsAuthenticated] = useState(getPasswordAuth);
-  const [cfg, setCfg] = useState<GithubConfig | null>(getAutoConfig);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [cfg, setCfg] = useState<GithubConfig | null>(null);
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [tab, setTab] = useState<Tab>('dashboard');
   const [saving, setSaving] = useState(false);
@@ -372,6 +260,7 @@ export default function Admin() {
   // AI State
   const [isGeneratingSEO, setIsGeneratingSEO] = useState(false);
   const [isFormattingText, setIsFormattingText] = useState(false);
+  const [isUploadingProjectImage, setIsUploadingProjectImage] = useState(false);
 
   // Load all data from GitHub or local files - MUST BE BEFORE CONDITIONAL RETURN
   useEffect(() => {
@@ -456,11 +345,15 @@ export default function Admin() {
     return () => {
       isMounted = false; // Cleanup on unmount
     };
-  }, [isAuthenticated, cfg?.token, isDemoMode]);
+  }, [isAuthenticated, cfg, isDemoMode]);
 
   // Password protection - AFTER all hooks
   if (!isAuthenticated) {
-    return <PasswordScreen onAuth={() => setIsAuthenticated(true)} />;
+    return <PasswordScreen onAuth={(configuration) => {
+      setCfg(configuration);
+      setDataLoaded(false);
+      setIsAuthenticated(true);
+    }} />;
   }
 
   const save = async <T,>(name: string, data: T, action: string) => {
@@ -480,6 +373,28 @@ export default function Admin() {
       setSaveMsg(`✗ ${err.message}`);
     }
     setSaving(false);
+  };
+
+  const uploadSelectedProjectImage = async (file: File | undefined) => {
+    if (!file || !cfg || isDemoMode) return;
+
+    setIsUploadingProjectImage(true);
+    setSaveMsg('');
+    try {
+      const projectTitle = editingProject?.title || newProject.title;
+      const imagePath = await uploadProjectImage(cfg, file, projectTitle);
+      if (editingProject) {
+        setEditingProject({ ...editingProject, image: imagePath });
+      } else {
+        setNewProject({ ...newProject, image: imagePath });
+      }
+      setSaveMsg('✓ Bild wurde zu GitHub hochgeladen');
+      setTimeout(() => setSaveMsg(''), 3000);
+    } catch (error) {
+      setSaveMsg(`✗ ${error instanceof Error ? error.message : 'Bild konnte nicht hochgeladen werden.'}`);
+    } finally {
+      setIsUploadingProjectImage(false);
+    }
   };
 
   // ─── AI SEO Generator ───────────────────────────────────────────────────────
@@ -932,8 +847,6 @@ export default function Admin() {
     await save('chatbot-settings', chatbotSettings, 'Chatbot Einstellungen aktualisiert');
   };
 
-  if (!cfg && !isDemoMode) return <LoginScreen onLogin={setCfg} onDemoMode={() => setIsDemoMode(true)} />;
-
   const tabs: { id: Tab; label: string }[] = [
     { id: 'dashboard', label: 'ÜBERSICHT' },
     { id: 'homepage',  label: 'HAUPTSEITE' },
@@ -977,9 +890,12 @@ export default function Admin() {
           )}
           {saveMsg && <span className={`font-mono text-[9px] ${saveMsg.startsWith('✓') ? 'text-green-600' : saveMsg.startsWith('⚠') ? 'text-orange-500' : 'text-red-500'}`}>{saveMsg}</span>}
           {saving && <Loader2 size={14} className="animate-spin text-[#616752]" />}
-          <button onClick={() => { 
-            clearGithubConfig(); 
-            setPasswordAuth(false);
+          <button onClick={async () => {
+            try {
+              await logout();
+            } catch (error) {
+              console.error('Logout error:', error);
+            }
             setCfg(null);
             setIsDemoMode(false);
             setIsAuthenticated(false);
@@ -1034,7 +950,7 @@ export default function Admin() {
                     {isDemoMode ? (
                       'Demo Modus — Lokale Daten aus public/data/'
                     ) : cfg ? (
-                      `${cfg.owner}/${cfg.repo} @ ${cfg.branch} — Jede Änderung committet direkt ins Repository und triggert automatisch einen Redeploy.`
+                      'Sichere Server-Verbindung — jede Änderung wird direkt ins Repository committed und löst automatisch ein Deployment aus.'
                     ) : (
                       'Keine Verbindung'
                     )}
@@ -1259,7 +1175,37 @@ export default function Admin() {
                     <form onSubmit={editingProject ? updateProject : addProject} className="space-y-3">
                       <input className="admin-input" placeholder="Titel" value={editingProject ? editingProject.title : newProject.title} onChange={e => editingProject ? setEditingProject({...editingProject, title: e.target.value}) : setNewProject({...newProject, title: e.target.value})} required />
                       <input className="admin-input" placeholder="Kategorie" value={editingProject ? editingProject.category : newProject.category} onChange={e => editingProject ? setEditingProject({...editingProject, category: e.target.value}) : setNewProject({...newProject, category: e.target.value})} required />
-                      <input className="admin-input" placeholder="Bild-URL" value={editingProject ? editingProject.image : newProject.image} onChange={e => editingProject ? setEditingProject({...editingProject, image: e.target.value}) : setNewProject({...newProject, image: e.target.value})} />
+                      <div className="space-y-2">
+                        <label className="telemetry-label text-[9px] block">PROJEKTBILD</label>
+                        <input
+                          className="admin-input bg-white"
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          required={!editingProject && !newProject.image}
+                          disabled={isUploadingProjectImage || isDemoMode}
+                          onChange={event => void uploadSelectedProjectImage(event.target.files?.[0])}
+                        />
+                        <p className="font-mono text-[9px] opacity-60">
+                          PNG, JPG oder WebP · maximal 3 MB · wird automatisch in GitHub gespeichert
+                        </p>
+                        {isUploadingProjectImage && (
+                          <p className="font-mono text-[9px] text-[#616752] flex items-center gap-2">
+                            <Loader2 size={12} className="animate-spin" /> BILD WIRD HOCHGELADEN...
+                          </p>
+                        )}
+                        {(editingProject?.image || newProject.image) && (
+                          <div className="flex items-center gap-3 border border-[#C5C5C5] p-2 bg-[#F1F3EA]">
+                            <img
+                              src={editingProject ? editingProject.image : newProject.image}
+                              alt="Projektvorschau"
+                              className="h-12 w-16 object-cover"
+                            />
+                            <span className="font-mono text-[9px] break-all opacity-70">
+                              {editingProject ? editingProject.image : newProject.image}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                       <input className="admin-input" placeholder="Abgeschlossen (z.B. MRZ 2025)" value={editingProject ? editingProject.completedAt : newProject.completedAt} onChange={e => editingProject ? setEditingProject({...editingProject, completedAt: e.target.value}) : setNewProject({...newProject, completedAt: e.target.value})} />
                       
                       <div className="border border-[#C5C5C5] p-4 bg-[#F1F3EA] space-y-3">
@@ -1347,8 +1293,8 @@ export default function Admin() {
                       
                       <input className="admin-input" type="number" placeholder="Reihenfolge" value={editingProject ? editingProject.order : newProject.order} onChange={e => editingProject ? setEditingProject({...editingProject, order: +e.target.value}) : setNewProject({...newProject, order: +e.target.value})} />
                       <div className="flex gap-2">
-                        <button type="submit" disabled={saving} className="flex-1 bg-[#616752] text-white py-3 font-mono text-[10px] tracking-widest hover:opacity-90 disabled:opacity-50">
-                          {saving ? 'SPEICHERT...' : (editingProject ? 'AKTUALISIEREN' : 'SPEICHERN & DEPLOYEN')}
+                        <button type="submit" disabled={saving || isUploadingProjectImage} className="flex-1 bg-[#616752] text-white py-3 font-mono text-[10px] tracking-widest hover:opacity-90 disabled:opacity-50">
+                          {saving || isUploadingProjectImage ? 'SPEICHERT...' : (editingProject ? 'AKTUALISIEREN' : 'SPEICHERN & DEPLOYEN')}
                         </button>
                         {editingProject && (
                           <button type="button" onClick={() => setEditingProject(null)} className="px-4 bg-gray-300 text-gray-700 py-3 font-mono text-[10px] tracking-widest hover:opacity-90">
@@ -1825,10 +1771,10 @@ export default function Admin() {
                 <div className="border border-[#616752] bg-[#616752] text-[#F1F3EA] p-6">
                   <div className="flex items-center gap-2 font-mono text-[9px] mb-2">
                     <Lock size={12} /> 
-                    {isDemoMode ? 'DEMO MODUS AKTIV' : 'GITHUB API VERBUNDEN'}
+                    {isDemoMode ? 'DEMO MODUS AKTIV' : 'SICHERE GITHUB-VERBINDUNG'}
                   </div>
                   <p className="font-mono text-[9px] opacity-60">
-                    {isDemoMode ? 'Lokale Daten aus public/data/' : cfg ? `${cfg.owner}/${cfg.repo} @ ${cfg.branch}` : 'Keine Verbindung'}
+                    {isDemoMode ? 'Lokale Daten aus public/data/' : cfg ? 'Zugangsdaten bleiben auf dem Server.' : 'Keine Verbindung'}
                   </p>
                 </div>
               </div>

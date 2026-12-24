@@ -1,143 +1,102 @@
 /**
- * GitHub API client for reading/writing data JSON files.
- * Token and repo config are stored in localStorage (admin only).
+ * Admin API client.
+ *
+ * GitHub credentials stay in the Vercel function. This module deliberately
+ * contains no token or repository configuration so they cannot reach a browser.
  */
 
 export interface GithubConfig {
-  token: string;
-  owner: string;
-  repo: string;
-  branch: string;
+  connected: true;
 }
 
-export function getGithubConfig(): GithubConfig | null {
-  try {
-    const raw = localStorage.getItem('github_config');
-    if (!raw) return null;
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
+const ADMIN_API_URL = '/api/admin';
+const MAX_PROJECT_IMAGE_SIZE = 3 * 1024 * 1024;
 
-export function saveGithubConfig(cfg: GithubConfig) {
-  localStorage.setItem('github_config', JSON.stringify(cfg));
-}
+async function adminRequest<T>(method: 'GET' | 'POST' | 'DELETE', payload?: Record<string, unknown>): Promise<T> {
+  const query = method === 'GET' && payload
+    ? `?${new URLSearchParams(Object.entries(payload).map(([key, value]) => [key, String(value)])).toString()}`
+    : '';
 
-export function clearGithubConfig() {
-  localStorage.removeItem('github_config');
-}
-
-async function apiRequest(cfg: GithubConfig, path: string, options?: RequestInit) {
-  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/${path}`;
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${cfg.token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'Content-Type': 'application/json',
-      ...(options?.headers ?? {}),
-    },
+  const response = await fetch(`${ADMIN_API_URL}${query}`, {
+    method,
+    credentials: 'same-origin',
+    headers: method === 'GET' ? undefined : { 'Content-Type': 'application/json' },
+    body: method === 'GET' || !payload ? undefined : JSON.stringify(payload),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.message ?? `GitHub API error ${res.status}`);
+
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(result.error || `Admin API error ${response.status}`);
   }
-  return res.json();
+
+  return result as T;
 }
 
-/** Read a file and return its content + sha */
-export async function readFile(cfg: GithubConfig, filePath: string): Promise<{ content: string; sha: string }> {
-  const data = await apiRequest(cfg, `contents/${filePath}?ref=${cfg.branch}`);
-  
-  // Proper UTF-8 decoding from base64
-  const base64 = data.content.replace(/\n/g, '');
-  const binaryString = atob(base64);
-  const bytes = new Uint8Array(binaryString.length);
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  const content = new TextDecoder('utf-8').decode(bytes);
-  
-  return { content, sha: data.sha };
+export async function login(password: string): Promise<GithubConfig> {
+  if (!password) throw new Error('Passwort ist erforderlich.');
+  await adminRequest('POST', { action: 'login', password });
+  return { connected: true };
 }
 
-/** Write (create or update) a file */
-export async function writeFile(cfg: GithubConfig, filePath: string, content: string, message: string, sha?: string) {
-  // Proper UTF-8 encoding for GitHub API
-  // Convert string to UTF-8 bytes, then to base64
-  const utf8Bytes = new TextEncoder().encode(content);
-  
-  // Convert Uint8Array to base64 properly
+export async function logout(): Promise<void> {
+  await adminRequest('POST', { action: 'logout' });
+}
+
+/** Read a JSON data file from the protected server-side GitHub connection. */
+export async function readDataFile<T>(_cfg: GithubConfig, name: string): Promise<{ data: T; sha: string }> {
+  return adminRequest('GET', { action: 'read-data', name });
+}
+
+/** Write a JSON data file and create a Git commit. */
+export async function writeDataFile<T>(_cfg: GithubConfig, name: string, data: T, sha: string, action: string) {
+  return adminRequest<{ content: { sha: string } }>('POST', { action: 'write-data', name, data, sha, message: action });
+}
+
+/** Read one project or insight including its full content. */
+export async function readItem<T>(_cfg: GithubConfig, collection: string, id: string): Promise<{ data: T; sha: string }> {
+  return adminRequest('GET', { action: 'read-item', collection, id });
+}
+
+/** Write one project or insight and create a Git commit. */
+export async function writeItem<T>(_cfg: GithubConfig, collection: string, id: string, data: T, sha: string | undefined, action: string) {
+  return adminRequest('POST', { action: 'write-item', collection, id, data, sha, message: action });
+}
+
+/** Delete one project or insight data file. */
+export async function deleteFile(_cfg: GithubConfig, filePath: string, sha: string, message: string) {
+  return adminRequest('DELETE', { action: 'delete-item', filePath, sha, message });
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
   let binary = '';
-  const len = utf8Bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(utf8Bytes[i]);
+
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
   }
-  const base64 = btoa(binary);
-  
-  const body: Record<string, string> = {
-    message,
-    content: base64,
-    branch: cfg.branch,
-  };
-  if (sha) body.sha = sha;
-  return apiRequest(cfg, `contents/${filePath}`, {
-    method: 'PUT',
-    body: JSON.stringify(body),
-  });
+
+  return btoa(binary);
 }
 
-/** Read a JSON data file from the repo */
-export async function readDataFile<T>(cfg: GithubConfig, name: string): Promise<{ data: T; sha: string }> {
-  // For projects and insights, read from index.json
-  const path = (name === 'projects' || name === 'insights') 
-    ? `public/data/${name}/index.json`
-    : `public/data/${name}.json`;
-  const { content, sha } = await readFile(cfg, path);
-  return { data: JSON.parse(content) as T, sha };
-}
-
-/** Write a JSON data file to the repo (triggers redeploy) */
-export async function writeDataFile<T>(cfg: GithubConfig, name: string, data: T, sha: string, action: string) {
-  const content = JSON.stringify(data, null, 2);
-  const path = (name === 'projects' || name === 'insights')
-    ? `public/data/${name}/index.json`
-    : `public/data/${name}.json`;
-  return writeFile(cfg, path, content, `admin: ${action} [${name}]`, sha);
-}
-
-/** Read a single item (project or insight) with full content */
-export async function readItem<T>(cfg: GithubConfig, collection: string, id: string): Promise<{ data: T; sha: string }> {
-  const { content, sha } = await readFile(cfg, `public/data/${collection}/${id}.json`);
-  return { data: JSON.parse(content) as T, sha };
-}
-
-/** Write a single item (project or insight) */
-export async function writeItem<T>(cfg: GithubConfig, collection: string, id: string, data: T, sha: string | undefined, action: string) {
-  const content = JSON.stringify(data, null, 2);
-  return writeFile(cfg, `public/data/${collection}/${id}.json`, content, `admin: ${action} [${collection}/${id}]`, sha);
-}
-
-/** Delete a file from the repo */
-export async function deleteFile(cfg: GithubConfig, filePath: string, sha: string, message: string) {
-  return apiRequest(cfg, `contents/${filePath}`, {
-    method: 'DELETE',
-    body: JSON.stringify({
-      message,
-      sha,
-      branch: cfg.branch,
-    }),
-  });
-}
-
-/** Verify token works by fetching repo info */
-export async function verifyToken(cfg: GithubConfig): Promise<boolean> {
-  try {
-    await apiRequest(cfg, '');
-    return true;
-  } catch {
-    return false;
+/** Upload an image to GitHub and return its public path in this project. */
+export async function uploadProjectImage(_cfg: GithubConfig, file: File, projectTitle: string): Promise<string> {
+  const acceptedTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  if (!acceptedTypes.has(file.type)) {
+    throw new Error('Bitte nur PNG-, JPG- oder WebP-Dateien auswählen.');
   }
+  if (file.size === 0 || file.size > MAX_PROJECT_IMAGE_SIZE) {
+    throw new Error('Das Bild darf maximal 3 MB groß sein.');
+  }
+
+  const base64 = arrayBufferToBase64(await file.arrayBuffer());
+  const result = await adminRequest<{ imagePath: string }>('POST', {
+    action: 'upload-project-image',
+    fileName: file.name,
+    contentType: file.type,
+    contentBase64: base64,
+    projectTitle,
+  });
+
+  return result.imagePath;
 }
